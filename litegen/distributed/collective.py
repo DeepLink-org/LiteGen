@@ -8,7 +8,15 @@ from torch.distributed import ReduceOp
 from .comm_context import CommContext
 from .group_initializer import CommMode, ParallelMode
 
-_all_gather_func = dist._all_gather_base if "all_gather_into_tensor" not in dir(dist) else dist.all_gather_into_tensor
+# PyTorch 2.13 renamed ``all_gather_into_tensor`` to ``all_gather_single``.
+# Keep the older names as a narrow import-time fallback for tooling that still
+# introspects this module outside the supported runtime.
+if hasattr(dist, "all_gather_single"):
+    _all_gather_func = dist.all_gather_single
+elif hasattr(dist, "all_gather_into_tensor"):
+    _all_gather_func = dist.all_gather_into_tensor
+else:
+    _all_gather_func = dist._all_gather_base
 
 
 def scatter(

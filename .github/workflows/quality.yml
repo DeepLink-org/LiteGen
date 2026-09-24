@@ -1,0 +1,34 @@
+name: Code quality
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-checks:
+    name: Ruff ${{ matrix.check.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - name: lint
+            args: check --no-fix
+          - name: format
+            args: format --check
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          version: "0.9.14"
+          enable-cache: true
+      - name: Install locked lint dependencies
+        run: uv sync --locked --only-group lint
+      - name: Check Python
+        run: uv run --offline --no-sync ruff ${{ matrix.check.args }} .

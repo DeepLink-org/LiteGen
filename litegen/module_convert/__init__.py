@@ -13,8 +13,8 @@ class ModuleConverter:
     """
 
     def __init__(self, config):
-        self.sequence_parallel = config.sp_size > 1
-        self.fused_layernorm = config.fused_layernorm
+        self.sequence_parallel = config.parallel.sp_size > 1
+        self.fused_layernorm = config.kernels.fused_layernorm
 
     def __call__(self, module: nn.Module) -> Any:
         module = self.op_replace(module)

@@ -1,5 +1,4 @@
 import os
-import subprocess
 from dataclasses import dataclass
 
 
@@ -23,26 +22,13 @@ def parse_env(env_name):
 class EnvSetting:
     """Environment variable"""
 
-    SLURM = "SLURM_PROCID" in os.environ
     COMM_TIMEOUT = int(os.environ.get("COMM_TIMEOUT", 1800))
 
-    if SLURM:
-        # slurm launcher env
-        os.environ["MASTER_PORT"] = os.environ.get("MASTER_PORT", "29981")
-        os.environ["MASTER_ADDR"] = subprocess.getoutput(
-            f"scontrol show hostname {os.environ['SLURM_NODELIST']} | head -n1"
-        )
-        WORLD_SIZE = int(os.environ["SLURM_NTASKS"])
-        RANK = int(os.environ["SLURM_PROCID"])
-        LOCAL_WORLD_SIZE = int(os.environ["SLURM_NTASKS_PER_NODE"])
-    else:
-        # torch dist launcher env
-        WORLD_SIZE = int(os.environ.get("WORLD_SIZE", "1"))
-        RANK = int(os.environ.get("RANK", "0"))
-        LOCAL_WORLD_SIZE = int(os.environ["SLURM_NTASKS_PER_NODE"])
+    # torch distributed launcher environment
+    WORLD_SIZE = int(os.environ.get("WORLD_SIZE", "1"))
+    RANK = int(os.environ.get("RANK", "0"))
+    LOCAL_WORLD_SIZE = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
+    LOCAL_RANK = int(os.environ.get("LOCAL_RANK", RANK % LOCAL_WORLD_SIZE))
 
     if RANK is None or WORLD_SIZE is None:
-        raise NotImplementedError(
-            "Can't parse RANK and WORLD_SIZE info from torch dist or slurm launcher, we only support these two ways"
-            " now."
-        )
+        raise NotImplementedError("Can't parse RANK and WORLD_SIZE from the torch distributed launcher environment.")

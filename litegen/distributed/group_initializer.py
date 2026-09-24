@@ -18,9 +18,10 @@ class ParallelMode(CommMode):
 class ProcessGroupInitializer(ABC):
     """Base class to initialize process group"""
 
-    def __init__(self, rank, world_size) -> None:
+    def __init__(self, rank, world_size, backend="nccl") -> None:
         self.rank = rank
         self.world_size = world_size
+        self.backend = backend
 
         self.local_rank = None
         self.ranks_in_group = None
@@ -32,9 +33,8 @@ class ProcessGroupInitializer(ABC):
     def init_dist_group(self):
         pass
 
-    def _new_and_update_group_info(self, ranks, use_cpu=False):
-        backend = "gloo" if use_cpu else "nccl"
-        group = dist.new_group(ranks, backend=backend)
+    def _new_and_update_group_info(self, ranks):
+        group = dist.new_group(ranks, backend=self.backend)
 
         if self.rank in ranks:
             self.local_rank = ranks.index(self.rank)
@@ -48,8 +48,8 @@ class ProcessGroupInitializer(ABC):
 class DPGroupInitializer(ProcessGroupInitializer):
     """data parallel group initializer"""
 
-    def __init__(self, rank, world_size, data_parallel_size) -> None:
-        super().__init__(rank, world_size)
+    def __init__(self, rank, world_size, data_parallel_size, backend="nccl") -> None:
+        super().__init__(rank, world_size, backend)
         self.data_parallel_size = data_parallel_size
         self.process_num_between_dp_rank = world_size // data_parallel_size
         self.mode = ParallelMode.DATA_PARALLEL
@@ -73,8 +73,8 @@ class DPGroupInitializer(ProcessGroupInitializer):
 class TPGroupInitializer(ProcessGroupInitializer):
     """tensor parallel group initializer"""
 
-    def __init__(self, rank, world_size, tensor_parallel_size) -> None:
-        super().__init__(rank, world_size)
+    def __init__(self, rank, world_size, tensor_parallel_size, backend="nccl") -> None:
+        super().__init__(rank, world_size, backend)
         self.tensor_parallel_size = tensor_parallel_size
         self.tensor_parallel_group_num = world_size // tensor_parallel_size
         self.mode = ParallelMode.TENSOR_PARALLEL
@@ -96,8 +96,8 @@ class TPGroupInitializer(ProcessGroupInitializer):
 class SPGroupInitializer(ProcessGroupInitializer):
     """sequence parallel group initializer"""
 
-    def __init__(self, rank, world_size, sequence_parallel_size) -> None:
-        super().__init__(rank, world_size)
+    def __init__(self, rank, world_size, sequence_parallel_size, backend="nccl") -> None:
+        super().__init__(rank, world_size, backend)
         self.sequence_parallel_size = sequence_parallel_size
         self.sequence_parallel_group_num = world_size // sequence_parallel_size
         self.mode = ParallelMode.SEQUENCE_PARALLEL
@@ -119,8 +119,8 @@ class SPGroupInitializer(ProcessGroupInitializer):
 class IntraNodeGroupInitializer(ProcessGroupInitializer):
     """intra node group initializer"""
 
-    def __init__(self, rank, world_size, local_world_size) -> None:
-        super().__init__(rank, world_size)
+    def __init__(self, rank, world_size, local_world_size, backend="nccl") -> None:
+        super().__init__(rank, world_size, backend)
         self.local_world_size = local_world_size
         self.node_count = world_size // local_world_size
         self.mode = CommMode.INTRA_NODE
@@ -142,8 +142,8 @@ class IntraNodeGroupInitializer(ProcessGroupInitializer):
 class InterNodeGroupInitializer(ProcessGroupInitializer):
     """inter node group initializer"""
 
-    def __init__(self, rank, world_size, local_world_size) -> None:
-        super().__init__(rank, world_size)
+    def __init__(self, rank, world_size, local_world_size, backend="nccl") -> None:
+        super().__init__(rank, world_size, backend)
         self.local_world_size = local_world_size
         self.node_count = world_size // local_world_size
         self.mode = CommMode.INTER_NODE

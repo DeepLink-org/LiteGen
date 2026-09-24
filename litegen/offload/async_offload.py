@@ -10,6 +10,17 @@ _CHECKPOINT_PREFIX = _CHECKPOINT_WRAPPED_MODULE + "."
 BLOCK_CNT = None  # used to mark the block index for register the offload wrapper
 
 
+def _resolve_streams(device_type, h2d_stream, d2h_stream):
+    """Create CUDA streams lazily, without probing CUDA during module import."""
+
+    if h2d_stream is None or d2h_stream is None:
+        if device_type != "cuda" or not torch.cuda.is_available():
+            return h2d_stream, d2h_stream
+        h2d_stream = h2d_stream or torch.cuda.Stream()
+        d2h_stream = d2h_stream or torch.cuda.Stream()
+    return h2d_stream, d2h_stream
+
+
 def get_cnt():
     # Not support pipeline parallel for now.
     global BLOCK_CNT
@@ -174,13 +185,16 @@ class async_save_on_cpu(saved_tensors_hooks):
         check_fn=check_key,
         get_fn=get_key,
         copy_fn=copy_key,
-        h2d_stream=torch.cuda.Stream(),
-        d2h_stream=torch.cuda.Stream(),
+        h2d_stream=None,
+        d2h_stream=None,
     ):
         """
         can only support pin_memory = True.
         """
         assert pin_memory is True, "can only run with pin_memory = True"
+        h2d_stream, d2h_stream = _resolve_streams(device_type, h2d_stream, d2h_stream)
+        if h2d_stream is None or d2h_stream is None:
+            raise RuntimeError("async_save_on_cpu requires an available CUDA device")
         device_module = getattr(torch, device_type, torch.cuda)
 
         def pack_to_cpu(tensor):
@@ -282,8 +296,8 @@ class AsyncOffloadWrapper(ActivationWrapper):
         check_fn=check_key,
         get_fn=get_key,
         copy_fn=copy_key,
-        h2d_stream=torch.cuda.Stream(),
-        d2h_stream=torch.cuda.Stream(),
+        h2d_stream=None,
+        d2h_stream=None,
     ):
         super().__init__(mod)
         self.pin_memory = pin_memory
@@ -293,8 +307,7 @@ class AsyncOffloadWrapper(ActivationWrapper):
         self.get_fn = get_fn
         self.copy_fn = copy_fn
         self.block_idx = get_cnt()
-        self.h2d_stream = h2d_stream
-        self.d2h_stream = d2h_stream
+        self.h2d_stream, self.d2h_stream = _resolve_streams(device_type, h2d_stream, d2h_stream)
 
     def forward(self, x, *args, **kwargs):
         with async_save_on_cpu(
@@ -333,8 +346,8 @@ def async_offload_wrapper(
     check_fn=check_key,
     get_fn=get_key,
     copy_fn=copy_key,
-    h2d_stream=torch.cuda.Stream(),
-    d2h_stream=torch.cuda.Stream(),
+    h2d_stream=None,
+    d2h_stream=None,
 ) -> torch.nn.Module:
     return AsyncOffloadWrapper(
         module, pin_memory, device_type, prefetch, check_fn, get_fn, copy_fn, h2d_stream, d2h_stream

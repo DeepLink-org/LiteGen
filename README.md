@@ -5,23 +5,103 @@
 
 LiteGen is a lightweight and high efficient training acceleration framework specifically designed for diffusion tasks, and has been applied and validated on video generation project [Vchitech-2.0](https://github.com/Vchitect/Vchitect-2.0). This framework integrates multiple training optimization techniques and offers a user-friendly interface, allowing researchers and developers to easily scale from single-GPU setups to multi-node, multi-GPU environments.
 
+## 🚀 Installation
+
+LiteGen uses [uv](https://docs.astral.sh/uv/) to manage Python and project dependencies. The locked core environment targets Python 3.12 on Linux x86_64, with PyTorch 2.13.0, CUDA 13.2, and Triton 3.7.1. FlashAttention and Apex are optional CUDA extensions and are not installed by the core environment.
+
+LiteGen itself declares version ranges (PyTorch `>=2.8,<3`) and contains no CUDA-version-specific code, so a project that embeds LiteGen can resolve it against its own PyTorch and CUDA build instead of the versions locked here. Only the combination locked in `uv.lock` has been tested.
+
+Create the project virtual environment and install the locked dependencies:
+
+```bash
+uv sync --locked
+```
+
+The optional extensions require a separate GPU-node build after the core environment is ready. They are not built or tested by the standard upgrade checks:
+
+```bash
+# Optional, CUDA-node-only installs (not part of core validation):
+uv sync --locked --extra flash-attn
+uv sync --locked --extra apex
+```
+
+FlashAttention needs a CUDA toolkit matching `torch.version.cuda`, `ninja`,
+`packaging`, and `psutil`; use a non-isolated source build if the selected
+release does not provide a matching wheel. Apex needs matching `nvcc` and
+compiler/C++ ABI settings, and should be built with `APEX_CPP_EXT=1
+APEX_CUDA_EXT=1` and build isolation disabled. Neither extension is imported,
+compiled, or tested by the core environment checks.
+
+Run commands inside the environment with `uv run`:
+
+```bash
+uv run python your_script.py
+```
+
+Alternatively, activate the generated environment directly:
+
+```bash
+source .venv/bin/activate
+```
+
+## Code quality
+
+GitHub Actions runs Ruff lint and formatting checks on every pull request and
+push to any branch. Both checks report failures independently. To require
+them before merging, select `Ruff lint` and `Ruff format` as required status
+checks in the branch rules for the branches you want to protect.
+
+Ruff's rules live in `pyproject.toml`; its version is locked in `uv.lock`.
+The `dev` group includes the lightweight `lint` group. With the development
+environment prepared, run the same read-only checks manually:
+
+```bash
+uv run --offline --no-sync ruff check --no-fix .
+uv run --offline --no-sync ruff format --check .
+```
+
+CI installs only the `lint` group, without LiteGen or CUDA dependencies. For
+local lint-only work on Linux x86_64, use a separate environment so the training
+environment is preserved:
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv-lint uv sync --locked --only-group lint
+UV_PROJECT_ENVIRONMENT=.venv-lint uv run --offline --no-sync ruff check --no-fix .
+UV_PROJECT_ENVIRONMENT=.venv-lint uv run --offline --no-sync ruff format --check .
+```
+
+Formatting and lint fixes are explicit edits to review before committing:
+
+```bash
+uv run --offline --no-sync ruff check --fix .
+uv run --offline --no-sync ruff format .
+```
+
+No Git commit or push hooks are installed or required, including when using
+Paseo's commit and push buttons. If an older checkout installed pre-commit,
+uninstall those hooks using that installation's `pre-commit uninstall` and
+`pre-commit uninstall --hook-type pre-push` commands.
+
 ## ✨ Support Features
 
 - vae:
-  - DP vae
-  - Sliced vae
-  - vae.encode compile
+  - sliced VAE encoding helper (`litegen.utils.encode.vae_encode`)
 - ema model:
   - sharded EMA (Exponential Moving Average)
-- text encoder:
-  - sharded text encoder
 - distributed optimization
   - DDP
-  - ZeRO1,2,3
-  - Sequence Parallel (Ulysses implementation for Vchitect-2.0 Model)
+  - ZeRO-1 (via `zero1`)
+  - FSDP1 (via `fsdp1`)
+  - FSDP2 and HSDP (via `fsdp2` / `hsdp`)
+  - ZeRO-2 configuration placeholder
+- precision
+  - optional whole-model dtype cast and FSDP2 mixed precision
+  - FP32 master weights for AdamW under ZeRO-1, FSDP2 and HSDP
 - memory optimization
   - Grad activation checkpointing
   - selective checkpointing
+  - activation offload
+- tensor artifact cache (`litegen.cache`)
 
 We also provide easy-to-use interfaces for common operations such as model loading and saving, etc. LiteGen allows users to focus on generative algorithm development and training without getting bogged down in implementation details.
 
@@ -38,24 +118,32 @@ Follow these steps to integrate LiteGen into your project:
 
 1. **Create LiteGen**
 
-Create a `LiteGen` instance using your configuration file:
+Load your YAML configuration into a validated `MainConfig` and create a `LiteGen` instance from it (see [Config file](#config-file) for the available fields and loading options):
 
 ``` python
-from litegen import LiteGen
-gen = LiteGen(config)
+import litegen
+from litegen.utils.config import MainConfig
+
+config = MainConfig.load_yaml("configs/config.yaml")
+gen = litegen.initialize(config)
 ```
 
 2. **Initialize Components**
 
-Use the `initialize` function to set up your training environment. This versatile function accepts various components, and returns the optimized version in the same order as the input arguments.
+Use `prepare` to hand native PyTorch objects to the runtime. It accepts models,
+optimizers, datasets, and existing data loaders, and returns prepared objects in
+the same order as the input arguments. Other objects, including functions such
+as `vae.encode`, are rejected. A dataset is wrapped in a `DataLoader` whose
+sampler is built from `global_batch_size`, `max_steps` and `global_seed`; unless
+the dataset defines `collate_fn`, each sample is expected to be a
+`(data, caption)` pair.
 
 ```python
-model, optimizer, text_encoder, dataloader, vae_encode = gen.initialize(
-    model,          # Your trainable model (only one is accepted)
-    optimizer,      # Optimizer for the model
-    text_encoder,   # Untrainable models (e.g., encoders in diffusion tasks)
-    dataset,        # Your dataset
-    vae.encode      # Computing functions (e.g., VAE encoding)
+model, optimizer, text_encoder, dataloader = gen.prepare(
+    model,  # A model (multiple models are supported)
+    optimizer,  # Optimizer for the model
+    text_encoder,  # Untrainable models (e.g., encoders in diffusion tasks)
+    dataset,  # Your dataset
 )
 ```
 
@@ -65,25 +153,24 @@ In the following sections, we provide a detailed explanation of the specific opt
 
 ### Optimizations
 
-#### DDP or ZeRO for the Trainable Model
+#### DDP, ZeRO-1, FSDP1, FSDP2, and HSDP
 
-LiteGen offers flexibility in choosing between Distributed Data Parallel (DDP) and different stages of ZeRO (Zero Redundancy Optimizer) for your trainable model. This choice is controlled by the `zero_degree` field in the configuration file:
-
-- `zero_degree = 0 or None`: Uses DDP
-- `zero_degree = 1`: Implements ZeRO Stage 1
-- `zero_degree = 2`: Implements ZeRO Stage 2
-- `zero_degree = 3`: Implements ZeRO Stage 3
-
-When using ZeRO Stage 3, you can enable grouped ZeRO3 by setting `group_zero` to `True`. This option limits communication within a single node, potentially reducing inter-node communication overhead and enhancing training performance.
-
-Example configuration:
+Select the trainable model's parallel strategy under `optimization.parallel`:
 
 ```yaml
-zero_degree: 3
-group_zero: True
+optimization:
+  parallel:
+    strategy: ddp    # ddp, zero1, fsdp1, fsdp2, or hsdp
 ```
 
-**Note**: While the `initialize` interface supports optimizing multiple models passed in any order, it only supports one trainable model. The function determines if a model is trainable by checking if any of its parameters have `requires_grad=True`. For all non-trainable models passed to the function, ensure you set `.requires_grad_(False)` beforehand.
+`zero2` is a reserved name and currently raises `NotImplementedError` when
+configured. `zero1`, `fsdp2`, and `hsdp` require a CUDA distributed runtime
+with a data parallel size of at least 2, and HSDP requires at least two nodes;
+HSDP has not yet been validated on real multi-node runs. FSDP2 and HSDP do not
+support activation offload or `optimization.compile.enabled` yet, and HSDP
+does not support EMA. Strategy-specific options live in `parallel.zero1` and
+`parallel.fsdp2` (see the field reference below). `prepare()` accepts multiple
+models and processes them before dependent optimizers.
 
 #### Selective Activation Checkpointing
 
@@ -92,16 +179,19 @@ LiteGen incorporates activation checkpointing, a common optimization technique f
 Example configuration:
 
 ```yaml
-selective_ratio: 0.2    # Ratio of modules that do NOT use activation checkpointing.
-                        # 0: All blocks in the model use activation checkpointing.
-                        # 1: No blocks in the model use activation checkpointing.
+optimization:
+  memory:
+    activation_checkpoint:
+      enabled: true
+      selective_ratio: 0.2  # 0: all detected blocks, 1: no blocks
 ```
 
 **Note:**
 
-1. Activation checkpointing only applies to the trainable model.
+1. Activation checkpointing applies to every model prepared with an optimization profile that enables it; use `optimization.profiles` and `prepare(..., profile=...)` to enable it for some models only.
 2. Implement `get_fsdp_wrap_module_list()` in your model class to specify modules for checkpointing.
 3. If not implemented, LiteGen automatically detects and applies checkpointing to repetitive module structures in the model (e.g., repeated transformer blocks in DiT models).
+4. With `fsdp2` or `hsdp`, the candidates are the planned sharding units instead, or the modules listed in `activation_checkpoint.target_paths`.
 
 #### Activation Offload
 
@@ -110,51 +200,32 @@ To further conserve GPU memory, we have implemented CPU offloading for activatio
 You can enable this feature using the following configuration:
 
 ```yaml
-ac_offload: True
+optimization:
+  memory:
+    activation_offload: true
 ```
 
-**Note:** This feature, like selective activation checkpointing, applies to the trainable model and relies on the `get_fsdp_wrap_module_list()` method or automatic detection of repetitive modules.
+**Note:** Activation offload applies to the blocks selected by activation checkpointing, so it only takes effect when activation checkpointing is enabled with `selective_ratio` below 1. It is not supported with `fsdp2` or `hsdp`.
 
 #### Sequence Parallel
 
-LiteGen supports the DeepSpeed Ulysses implementation of Sequence Parallel. Through module conversion mechanisms and PyTorch hooks, we enable the transformation from a serial model to a Sequence Parallel model with minimal modifications.
+Sequence Parallel is represented by `optimization.parallel.sp_size` and is
+reserved for a future implementation. Values greater than one currently raise
+`NotImplementedError` when LiteGen builds its parallel plan on CUDA.
 
 You can configure this feature as follows:
 
 ```yaml
-sp_size: 8  # Sequence parallel degree
+optimization:
+  parallel:
+    sp_size: 8  # Sequence parallel degree (reserved; >1 is not implemented)
 ```
 
 **Note:**
 
-Sequence Parallel inherently requires scatter and gather operations on tensors within certain modules. Therefore, LiteGen's implementation necessitates a Sequence Parallel version of the AttentionProcessor for the Attention class, as well as a conversion mapping in the ModuleConverter from serial AttentionProcessor to its Sequence Parallel counterpart.
+When this capability is implemented, it will require scatter/gather operations
+and an attention processor mapping for supported models.
 
-We have successfully implemented Sequence Parallel support for the Vchitect-2.0 model using LiteGen. For reference, you can find the relevant code in the [Vchitect-2.0](https://github.com/Vchitect/Vchitect-2.0) repository.
-
-
-#### Sharded Encoder
-
-In addition to optimizing the trainable model, LiteGen also supports parameter sharding for inference-only (untrainable) models, such as text encoders in diffusion tasks. This feature further reduces memory usage across your entire pipeline.
-
-Configure this feature as follows:
-
-```yaml
-encoder:
-  fsdp: True        # Enable parameter sharding
-  group: False      # When True, sharding is limited to within a node, reducing inter-node communication overhead
-```
-
-**Note:** The system identifies models for sharded encoder optimization by checking for the absence of parameters with `requires_grad=True`. To utilize this optimization, set `requires_grad_(False)` on the relevant model before calling LiteGen's `initialize()` method.
-
-Here's an example of optimizing both a trainable model and an untrainable model simultaneously:
-
-```python
-dit = load_dit_model()
-text_encoder = load_text_encoders()
-dit.train()
-text_encoder.requires_grad_(False)
-dit, text_encoder = gen.initialize(dit, text_encoder)
-```
 
 #### EMA Model
 
@@ -165,46 +236,56 @@ Example configuration:
 ```yaml
 ema:
   enable: True   # Enable EMA
-  sharded: True  # Use parameter sharding for the EMA model
+  decay: 0.9999  # Default decay used by update_ema()
 ```
+
+When EMA is enabled, `prepare` creates the EMA state for the first trainable
+model and initializes it as a copy of that model. Under `ddp`, `zero1`, and
+`fsdp2`, the EMA state is sharded across data-parallel ranks; under `fsdp1`,
+the EMA copy is wrapped with FSDP. HSDP does not support EMA yet. The
+`ema.sharded` field is accepted but not currently read.
 
 **User Interface:** LiteGen provides a simple method to update the EMA model:
 
 ```python
-gen.update_ema(model, decay=0.9999)
+gen.update_ema()              # uses ema.decay
+gen.update_ema(decay=0.9999)  # explicit decay
 ```
 
 #### Checkpoint saving and loading
 
-LiteGen provides convenient interfaces for saving and loading checkpoints, enabling easy resumption of training without dealing with the intricacies of distributed checkpoints.
+LiteGen provides interfaces for saving and loading checkpoints without dealing with the intricacies of distributed state.
 
 **Saving Checkpoints**
 
-We offer three separate interfaces for saving model, optimizer, and EMA model states:
+We offer three separate interfaces for saving model, optimizer, and EMA model states. Call them on every rank:
 
 ```python
 gen.save_model(output_folder=None, filename=None, step=None)
-gen.save_optimizer(output_folder=None, filename=None, step=None)
+gen.save_optimizer(output_folder=None, filename=None, step=None, state_format="auto")
 gen.save_ema(output_folder=None, filename=None, step=None)
 ```
 
 1. Specify `output_folder` and `filename` to determine the checkpoint file location.
-2. If `output_folder` is unspecified but `filename` is provided, the system uses the `result_dir` defined in the config.
+2. If `output_folder` is unspecified, the files are written to `checkpoint_dir` from the config (default: `results_dir`, or `results/<exp_name>`).
 3. Without a specified `filename`, the system uses the `exp_name` from the config as the checkpoint prefix:
    * Model: `[exp_name].pth`
    * Optimizer: `[exp_name].optim_state.pth`
    * EMA model: `[exp_name].ema.pth`
-4. We recommend specifying the current `step` when saving checkpoints. If `step` is provided without a `filename`, the system appends the step information to the `exp_name` prefix: `[exp_name]_step[StepNum]`.
+4. If `step` is provided without a `filename`, the system appends the step information to the `exp_name` prefix: `[exp_name]_step[StepNum]`. The step is only used in the file name and is not stored in the model file.
+5. `save_model` gathers the full model state and rank 0 writes one file; a `filename` ending in `.safetensors` selects the safetensors format.
+6. Under ZeRO-1, `save_optimizer` writes rank-local shards plus a small manifest by default; `state_format="full"` writes one consolidated file instead.
+
+FSDP2 and DDP models can also be saved and loaded with PyTorch Distributed Checkpoint through `gen.save_model_state(path, model=..., optimizer=..., ema=...)` and `gen.load_model_state(...)`.
 
 **Loading Checkpoints**
 
-LiteGen supports various checkpoint loading modes, configurable in the config file. Listed in order of increasing priority:
+`prepare` applies the following config fields:
 
 1. `init_from`:
 
-   * Used for loading initial model weights.
-   * Suitable for starting a new fine-tuning process (step=0).
-   * Loads only the model state dict, not optimizer state or EMA weights.
+   * Loads full model weights (`.pth` or `.safetensors`) into the first model passed to `prepare`, before it is wrapped by the parallel strategy.
+   * Loads only model weights, not optimizer state or EMA weights.
 
    Example:
 
@@ -214,43 +295,35 @@ LiteGen supports various checkpoint loading modes, configurable in the config fi
 
 2. `resume_from`:
 
-   * Used to resume training from a specific checkpoint.
-   * Automatically loads corresponding optimizer state.
-   * For EMA model resumption, specify the EMA checkpoint path separately.
+   * After `prepare`, loads the model weights into the trainable model and the optimizer state from the file with the same prefix, e.g. `model_10.optim_state.pth` for `model_10.pth`.
+   * The training step, data loader position, RNG state, and EMA state are not restored.
 
    Example:
 
    ```yaml
    resume_from: 'path_to_the_resumed_model/model_10.pth'
-   ema:
-     enable: True
-     resume_from: 'path_to_the_resumed_ema/ema_10.pth'
    ```
 
-   Note: `resume_from` takes precedence over `init_from` if both are specified.
+   Note: `resume_from` is applied after `init_from`, so its weights take precedence if both are specified.
 
-3. `auto_resume`:
+`gen.load(model, path)` loads model weights into a prepared model at any time.
 
-   * Automatically finds and resumes from the latest saved checkpoint.
-   * Enable by setting `auto_resume: True` in the config.
-   * Works best with `save_model()`, `save_optimizer()`, and `save_ema()` calls that only specify the `step`.
-   * Searches for the most recent checkpoint (based on step number) in the `result_dir` with the `exp_name` prefix.
-
-   Example:
-
-   ```yaml
-   auto_resume: True
-   ```
-
-   Note: `auto_resume` has higher priority than `resume_from`. It only activates when `resume_from` is empty or unspecified to avoid confusion.
+`auto_resume` and `ema.resume_from` are accepted by the config but are not currently applied by `prepare`. Do not set `auto_resume` together with `resume_from`: loading the optimizer state then raises an error.
 
 
 ### Config file
 
+LiteGen ships a typed configuration module, `litegen.utils.config`, built on [Pydantic](https://docs.pydantic.dev/):
 
-As a lightweight training framework, `LiteGen` does not impose restrictions on the type of configuration files, nor does it provide built-in config file parsing. The only requirement for config files is that, once parsed, they should allow access to the necessary system fields using the `config.key` syntax.
-
-We recommend using YAML format for configuration files and parsing them as follows:
+- `Config` is the base class. It keeps unknown fields and converts nested dictionaries (also inside lists) into `Config` objects recursively, so every value can be accessed with the `config.key` syntax (`config["key"]`, `config.get("key", default)` and `"key" in config` work as well; a missing key raises `KeyError`). Dictionaries with non-string keys, such as an epoch schedule `{1: 0.1, 2: 0.01}`, are kept as plain dictionaries so their keys are preserved.
+- `MainConfig` is the entry class. It declares the runtime, optimization,
+  algorithm, and training fields read by LiteGen, validates types and ranges
+  when the config is loaded, and types the nested `runtime`, `optimization`,
+  and `ema` sections.
+- User-defined fields for your model, dataset, or training script are kept as extra fields on the same object.
+  They belong at the top level (or in sections of your own); the `runtime`, `optimization` and `ema` sections
+  and everything nested in them are defined by LiteGen and reject unknown keys.
+- Named optimization profiles under `optimization.profiles` inherit omitted fields from the general settings; select one with `gen.prepare(..., profile="<name>")`.
 
 1. Define a YAML file. Example:
 
@@ -262,100 +335,181 @@ results_dir: 'path_to_the_results_dir'
 init_from: 'path_to_the_init_model/model.pth'
 auto_resume: False
 
-# Model optimization
-selective_ratio: 0
-ac_offload: True
-zero_degree: 3
-group_zero: True
+# Runtime and performance optimization
+runtime:
+  device: cuda
+  distributed:
+    backend: nccl
+    dist_url: env://
+    dist_timeout: 1800
+optimization:
+  parallel:
+    strategy: fsdp1
+  memory:
+    activation_checkpoint:
+      enabled: true
+      selective_ratio: 0
+    activation_offload: true
 
 ... # Other arguments
 ```
 
-2. Parse the config file in Python:
+2. Load and validate the config file in Python:
 
 ```python
 import argparse
-import yaml
-from easydict import EasyDict
+from litegen.utils.config import MainConfig
 
 parser = argparse.ArgumentParser()
-parser.add_argument('--config', type=str, default='configs/config.yaml', help='config file')
+parser.add_argument("--config", type=str, default="configs/config.yaml", help="config file")
 args = parser.parse_args()
-with open(args.config) as f:
-    cfg = yaml.load(f, Loader=yaml.FullLoader)
-config = EasyDict(cfg)
+config = MainConfig.load_yaml(args.config)
 ```
+
+Other constructors are available for configs that do not come from a YAML file:
+
+```python
+config = MainConfig.from_dict({"optimization": {"precision": {"cast_model": "bf16"}}})  # plain dictionary
+config = MainConfig.from_omegaconf(cfg)  # Hydra / OmegaConf DictConfig, requires the optional `omegaconf` package
+config = MainConfig(optimization={"parallel": {"strategy": "ddp"}})  # keyword arguments
+```
+
+Invalid values raise a `ValueError` that lists every offending field:
+
+```
+Error to load config, found the following problems:
+  - field 'optimization.precision.cast_model': Input should be 'fp32', 'bf16' or 'fp16'
+  - field 'ema.decay': Input should be less than or equal to 1
+Please check your configuration.
+```
+
+`config.to_dict()` and `config.to_yaml()` export the validated config, for example to log it or to save it next to a checkpoint.
 
 3. Initialize the LiteGen instance using the config:
 
 ```python
-gen = LiteGen(config)
+gen = litegen.initialize(config)
 ```
 
-Here we outline essential configuration fields for the LiteGen. While default values of part of fields are available, explicit configuration is recommended to prevent errors and ambiguity.
+`initialize` requires a validated `MainConfig`; load YAML with `MainConfig.load_yaml(...)` (or construct a `MainConfig` explicitly) before passing it in. Plain dictionaries and attribute-style objects are not accepted by the runtime entry point. The validated config is available as `gen.config`.
+
+Here we outline the configuration fields defined by LiteGen together with their default values. Explicit configuration is recommended to prevent errors and ambiguity.
 
 ```yaml
 # experiment and filepath
-exp_name: experiement_name
-checkpoint_dir: path_to_load_checkpoint
-init_from: filepath to the pretrained model checkpoint
-resume_from: filepath to the model checkpoint
-auto_resume: whether to auto resume the checkpoint, True or False
+exp_name: experiment name, used as the checkpoint filename prefix (default: default_exp)
+results_dir: experiment output directory, used as the default checkpoint_dir (default: None)
+checkpoint_dir: default directory for saved checkpoints (default: results_dir, or results/<exp_name>)
+init_from: full model weights loaded into the first model passed to prepare (default: None)
+resume_from: model checkpoint to resume model weights and optimizer state from (default: None)
+auto_resume: accepted but not currently applied by prepare (default: False)
 
-# precision
-precision: parameter precision, one of ['tf32', 'fp32', 'bf16', 'fp16']
-grad_precision: gradient precision to reduce in FSDP, one of ['tf32', 'fp32', 'bf16', 'fp16']
-allow_tf32: whether to enable tf32. True or False.
+# runtime and distributed environment
+runtime:
+  device: runtime device, cuda or cpu; npu is reserved and raises NotImplementedError (default: cuda when available, otherwise cpu)
+  distributed:
+    backend: torch.distributed backend (default: nccl on CUDA, gloo on CPU when device is also omitted)
+    dist_url: init method of the process group (default: env://)
+    dist_timeout: process group initialization timeout in seconds (default: 1800)
 
-# optimizer
-lr: learning rate
-weight_decay: weight decay
-fused_optimizer: whether to use fused optimizer implementation. True or False.
+# performance optimization
+optimization:
+  parallel:
+    strategy: one of ['ddp', 'zero1', 'zero2', 'hsdp', 'fsdp1', 'fsdp2']; zero2 is not implemented (default: ddp)
+    zero1:  # only with strategy zero1
+      bucket_size_mb: communication bucket size in MB (default: 64)
+      parameter_sync: one of ['bucketed', 'native', 'native_bucket_view'] (default: bucketed)
+      overlap_comm: overlap the final backward of an accumulation window with communication (default: True)
+      release_grad_buffer: release the model-dtype gradient partition after casting to FP32 (default: True)
+      normalize_parameter_layout: make trainable parameter storage contiguous before sharding (default: False)
+    fsdp2:  # only with strategy fsdp2 or hsdp
+      wrap_strategy: one of ['manual', 'repeated', 'size_based', 'class_based'] (default: repeated)
+      wrap_paths: module paths to shard, for wrap_strategy manual (default: [])
+      wrap_class_names: module class names to shard, for wrap_strategy class_based (default: [])
+      min_num_params: parameter threshold, for wrap_strategy size_based (default: 1)
+      exclude_paths: frozen modules kept out of every sharding unit (default: [])
+      reshard_after_forward: FSDP2 reshard_after_forward (default: None, torch default)
+      root_reshard_after_forward: override for the root unit (default: None)
+      last_unit_reshard_after_forward: override for the last unit in traversal order (default: None)
+      allow_empty_param_unit_sharding: also shard planned units without parameters (default: False)
+    tp_size: tensor parallel degree; values > 1 are not implemented (default: 1)
+    sp_size: sequence parallel degree; values > 1 are not implemented (default: 1)
+    cp_size: context parallel degree; values > 1 are not implemented (default: 1)
+    pp_size: pipeline parallel degree; values > 1 are not implemented (default: 1)
+  precision:  # prepare keeps the model's own dtype unless cast_model is set
+    cast_model: convert every floating parameter and buffer to one of ['fp32', 'bf16', 'fp16'] (default: None, no conversion)
+    cast_exclude_paths: module paths the conversion skips (default: [])
+    fsdp2_mixed:  # torch MixedPrecisionPolicy, applied by fsdp2/hsdp only; defaults match torch
+      param_dtype: dtype parameters are all-gathered and computed in (default: None, storage dtype)
+      reduce_dtype: gradient reduce-scatter dtype (default: None, gradient dtype)
+      output_dtype: dtype shard-unit outputs are cast to (default: None, no cast)
+      cast_forward_inputs: cast shard-unit inputs to param_dtype when it is set (default: True)
+    allow_tf32: set TF32 matmul process-wide, read from the general profile (default: True)
+  optimizer:
+    fp32_master_weights: maintain FP32 master weights for AdamW under zero1/fsdp2/hsdp when a bf16/fp16 parameter is present (default: False)
+    backend: one of ['single_tensor', 'foreach', 'fused']; fsdp2/hsdp master weights require single_tensor (default: single_tensor)
+  compile:  # reserved: not applied to models yet; fsdp2/hsdp reject enabled: true
+    enabled: (default: False)
+    mode: (default: default)
+    dynamic: (default: False)
+  memory:
+    activation_checkpoint.enabled: whether to enable activation checkpointing (default: False)
+    activation_checkpoint.selective_ratio: ratio without checkpointing, in [0, 1] (default: 1.0)
+    activation_checkpoint.target_paths: modules to checkpoint, fsdp2/hsdp only (default: [])
+    activation_offload: whether to offload checkpointed activations; not supported by fsdp2/hsdp (default: False)
+  kernels:
+    fused_layernorm: replace LayerNorm with Apex FusedLayerNorm when Apex is installed (default: False)
+  profiles: named partial optimization configs selected by prepare(profile=...) (default: {})
 
-# ddp strategy
-zero_degree: degree of ZeRO, one of [0,1,2,3]
-group_zero: whether to do zero communication within the node. True or False
-
-# sequence parallel
-sp_size: sequence parallel degree
-
-# module convert
-fused_layernorm: whether to use fused layernorm implementation. True or False.
-
-# activation optimization
-ac_offload: whether to enable activation offload to reduce GPU memory. True or False.
-selective_ratio: ratio NOT use activation checkpoint, a float number ranging in 0~1
+# algorithm settings, stored for training scripts; LiteGen does not create optimizers
+lr: learning rate (default: 1.0e-4)
+weight_decay: weight decay (default: 0.0)
 
 # ema
 ema:
-  enable: whether to enable ema. True or False.
-  sharded: whether to use shareded ema to reduce GPU memory. True or False.
-  resume_from:  path to resume the ema checkpoint. a filepath str or None.
-
-# encoder
-encoder:
-  fsdp: whether to use fsdp to optimize the encoder memory usage. True or False.
-  group: whether to use fsdp within the node for encoder. True or False.
+  enable: whether to enable ema, True or False (default: False)
+  sharded: accepted but not currently read (default: True)
+  decay: default decay used by update_ema() (default: 0.9999)
+  resume_from: accepted but not currently applied by prepare (default: None)
 
 # training settings
-global_seed: global random seed
-max_steps: max steps number
-num_workers: number of workers of dataloader
-pin_memory: whether to enable pin_memory for dataloader
-global_batch_size: total samples used across all ranks in one optimizer step.
+global_seed: global random seed (default: 0)
+max_steps: max steps number (default: 1)
+num_workers: number of workers of dataloader (default: 0)
+pin_memory: whether to enable pin_memory for dataloader (default: False)
+global_batch_size: total samples used across all ranks in one optimizer step; must be a multiple of the data parallel size (default: 1)
 ```
 
-Additionally, users can define custom configuration fields to meet specific requirements for algorithm construction and training script needs.
+Additionally, users can define custom configuration fields to meet specific requirements for algorithm construction and training script needs. They are kept on the same `MainConfig` object; nested dictionaries (including those inside lists) become `Config` objects, while dictionaries with non-string keys stay plain dictionaries. To validate your own fields as well, subclass `MainConfig` and declare them:
+
+```python
+from litegen.utils.config import MainConfig
+
+
+class LatteConfig(MainConfig):
+    num_frames: int = 16
+    image_size: int = 256
+
+
+config = LatteConfig.load_yaml(args.config)
+gen = litegen.initialize(config)
+```
 
 
 ## 🚀 Performance
 
-LiteGen implements Sequence Parallel and Activation Offload techniques, which effectively reduce memory usage and enable training on long sequences for Diffusion tasks. We conducted tests on NVIDIA A100 GPUs to determine the maximum supported sequence length when training Vchitect-2.0. All other optimizations remained the same. The results are as follows:
+LiteGen includes activation checkpointing and activation offload support. The
+configuration keeps placeholders for future tensor/sequence/context/pipeline
+parallelism; parallel dimensions greater than one currently raise
+`NotImplementedError`. The chart below is a historical benchmark from the
+earlier implementation and is not a claim about the current runtime, which
+implements data-parallel strategies only.
 
 ![Sequence_length](assets/imgs/sequence_length.jpg)
 (AO: Activation Offload, SP: Sequence Parallel)
 
-Results demonstrate that with all memory optimizations enabled, LiteGen supports training on sequences up to 1.63 million tokens in length using 8x NVIDIA A100 GPUs. This corresponds to approximately 150 seconds of video at 760x460 resolution.
+Sequence parallelism is not available in the current runtime; the benchmark
+is retained for context only.
 
 ## 🔑 License
 

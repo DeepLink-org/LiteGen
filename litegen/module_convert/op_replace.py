@@ -15,7 +15,10 @@ def replace_all_layernorms(model):
         return model
     for name, module in model.named_children():
         if isinstance(module, torch.nn.LayerNorm):
-            setattr(model, name, FusedLayerNorm(module.normalized_shape, module.eps, module.elementwise_affine))
+            replacement = FusedLayerNorm(module.normalized_shape, module.eps, module.elementwise_affine)
+            if module.weight is not None:
+                replacement.to(device=module.weight.device, dtype=module.weight.dtype)
+            setattr(model, name, replacement)
         else:
             replace_all_layernorms(module)
     return model
@@ -29,9 +32,10 @@ def replace_all_groupnorms(model):
         return model
     for name, module in model.named_children():
         if isinstance(module, torch.nn.GroupNorm):
-            setattr(
-                model, name, GroupNorm(module.num_groups, module.num_channels, eps=module.eps, affine=module.affine)
-            )
+            replacement = GroupNorm(module.num_groups, module.num_channels, eps=module.eps, affine=module.affine)
+            if module.weight is not None:
+                replacement.to(device=module.weight.device, dtype=module.weight.dtype)
+            setattr(model, name, replacement)
         else:
             replace_all_groupnorms(module)
     return model

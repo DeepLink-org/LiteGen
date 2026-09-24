@@ -1,5 +1,4 @@
 # flake8: noqa: F401
-from .config import Config
 from .env import EnvSetting
 from .singleton import SingletonMeta
 
@@ -13,7 +12,6 @@ MERGE_TYPE_STR = "merge_type"
 __all__ = [
     "EnvSetting",
     "SingletonMeta",
-    "Config",
     "_RANK_STR",
     "_WORLD_SIZE_STR",
     "_PARALLEL_CONFIG_STR",

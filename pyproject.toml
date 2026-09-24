@@ -1,0 +1,109 @@
+[project]
+name = "litegen"
+version = "0.1.0"
+description = "A lightweight training framework for accelerating diffusion tasks"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Only what `litegen/` imports belongs here, so that embedding LiteGen into an
+# existing training stack changes as little of it as possible. `examples/` is
+# not part of the distribution; its dependencies are in the `examples` group.
+#
+# Version ranges rather than exact pins: consumers embed LiteGen into training
+# stacks that are locked to their own PyTorch and CUDA builds. The lower bounds
+# are the oldest releases providing the APIs LiteGen uses; uv.lock pins the
+# exact versions of this project's own environment.
+dependencies = [
+    "einops>=0.8",
+    "numpy>=1.26,<3",
+    "pydantic>=2.7,<3",
+    "pyyaml>=6.0.1,<7",
+    "safetensors>=0.7,<1",
+    "torch>=2.8,<3",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = [
+    "ipython>=9.17.0",
+    "omegaconf>=2.3",
+    "pytest>=8,<9",
+    { include-group = "examples" },
+    { include-group = "lint" },
+]
+# Required to run anything under `examples/` and the Latte integration tests,
+# which launch those scripts in this project's own environment.
+examples = [
+    "av>=17.1.0",
+    "diffusers",
+    "pillow>=10.2,<12",
+    "tensorboard",
+    "timm>=1.0.28",
+    "torchvision>=0.23,<1",
+]
+lint = ["ruff>=0.16,<0.17"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = [".venv", "results", "assets", "*.md"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B006", "B007", "B008", "B904"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"examples/latte/train_latte.py" = ["B008"]
+
+[tool.ruff.format]
+quote-style = "double"
+line-ending = "lf"
+
+[project.optional-dependencies]
+# Optional CUDA extensions. They are intentionally excluded from the core
+# environment and from this upgrade's build/import/test acceptance checks.
+apex = ["apex"]
+# Apex must be built later on a GPU node with nvcc matching torch.version.cuda,
+# a compatible compiler/C++ ABI, and APEX_CPP_EXT=1 APEX_CUDA_EXT=1 with
+# build isolation disabled. It is not built or tested by the core sync.
+# FlashAttention must be built later on a GPU node with a CUDA toolkit matching
+# torch.version.cuda, plus ninja, packaging, and psutil; use a non-isolated
+# source build rather than the old cp310/cu12 wheel.
+flash-attn = ["flash-attn==2.8.3"]
+
+[tool.uv]
+package = true
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.setuptools.packages.find]
+include = ["litegen*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "integration: tests that exercise multiple project components together",
+    "gpu: tests that require one or more CUDA devices",
+    "latte: tests for the Latte example training pipeline",
+]
+
+[tool.uv.sources]
+apex = { git = "https://github.com/NVIDIA/apex.git" }
+torch = { index = "pytorch-cu132" }
+torchvision = { index = "pytorch-cu132" }
+
+[tool.uv.extra-build-dependencies]
+apex = [{ requirement = "torch", match-runtime = true }]
+
+[[tool.uv.dependency-metadata]]
+name = "apex"
+version = "0.1"
+requires-dist = ["packaging>20.6"]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

@@ -6,6 +6,15 @@ from litegen.distributed.comm_context import CommContext
 from litegen.distributed.group_initializer import ParallelMode
 
 
+def _all_gather_single(output_tensor, input_tensor, group):
+    """Call the PyTorch 2.13 collective, with a legacy import fallback."""
+
+    gather_fn = getattr(dist, "all_gather_single", None)
+    if gather_fn is None:
+        gather_fn = getattr(dist, "all_gather_into_tensor", dist._all_gather_base)
+    return gather_fn(output_tensor, input_tensor, group=group)
+
+
 def encode_compute(x, encode_fn, micro_batch_size=None, vae_scale=0.18215):
     if micro_batch_size is None:
         x = encode_fn(x).latent_dist.sample().mul_(vae_scale)
@@ -48,7 +57,7 @@ def vae_encode(x_mb, encode_fn, micro_batch_size=None, vae_scale=0.18215):
 
         if sp_size > 1:
             x_mb_global = torch.empty([x_mb.size(0) * sp_size, *x_mb.size()[1:]], dtype=x_mb.dtype, device=x_mb.device)
-            dist.all_gather_into_tensor(x_mb_global, x_mb, group=sp_group)
+            _all_gather_single(x_mb_global, x_mb, group=sp_group)
             x_mb = x_mb_global[:f]
 
         return x_mb

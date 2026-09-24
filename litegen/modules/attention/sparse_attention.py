@@ -4,12 +4,12 @@ from typing import Optional
 
 import torch
 from einops import rearrange
+from models.vid_sd3.sparse_attention import SparseAttnProcessor
 from torch.nn import functional as F
 
 from litegen.distributed.collective import all_to_all
 from litegen.distributed.comm_context import CommContext
 from litegen.distributed.group_initializer import ParallelMode
-from models.vid_sd3.sparse_attention import SparseAttnProcessor
 
 
 class SparseAttnProcessorSP(SparseAttnProcessor):

@@ -1,22 +1,50 @@
+"""Distributed runtime initialization."""
+
+from litegen.utils.config import ParallelConfig
+
 from .comm_context import CommContext
-from .utils.config import Config
-from .utils.env import EnvSetting
+from .group_initializer import CommMode
+from .parallel_plan import ParallelPlan
 
 
-def initialize_distributed_env(tensor_parallel=1, sequence_parallel=1, backend="nccl", dist_url="env://", timeout=1800):
-    CommContext().init_distributed_env(
-        world_size=EnvSetting.WORLD_SIZE,
-        rank=EnvSetting.RANK,
-        backend=backend,
-        dist_url=dist_url,
-        timeout=timeout,
-    )
-    parallel_config = Config(
-        {
-            "world_size": EnvSetting.WORLD_SIZE,
-            "rank": EnvSetting.RANK,
-            "tp_size": tensor_parallel,
-            "sp_size": sequence_parallel,
-        }
-    )
-    CommContext().init_groups(parallel_config)
+def initialize_distributed_env(
+    backend=None,
+    dist_url="env://",
+    timeout=1800,
+    *,
+    device_type="cuda",
+    parallel=None,
+) -> ParallelPlan:
+    """Initialize LiteGen's process groups and optional DeviceMesh.
+
+    ``parallel`` is the single source of parallel configuration.  It is
+    resolved into a :class:`ParallelPlan` after launcher topology is known;
+    ``CommContext`` then consumes that plan without parsing user Config.
+    """
+
+    if parallel is None:
+        parallel = ParallelConfig()
+    if not isinstance(parallel, ParallelConfig):
+        parallel = ParallelConfig.from_dict(dict(parallel))
+
+    context = CommContext()
+    try:
+        context.init_distributed_env(
+            backend=backend,
+            dist_url=dist_url,
+            timeout=timeout,
+            device_type=device_type,
+        )
+        plan = ParallelPlan.from_config(
+            parallel,
+            device_type=device_type,
+            backend=backend,
+            world_size=context.get_world_size(CommMode.GLOBAL),
+            local_world_size=context.get_local_world_size(),
+        )
+        context.init_groups(plan)
+        context.init_device_mesh(plan)
+        return plan
+    except Exception:
+        context.destroy(synchronize=False)
+        raise
