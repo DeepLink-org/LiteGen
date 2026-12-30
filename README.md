@@ -1,7 +1,21 @@
 # LiteGen
- A light-weight and high-efficient training framework for accelerating diffusion tasks.
 
-## 📜 About
+> [!IMPORTANT]
+> ### 🚀 Agent-Native LiteGen is Coming Soon!
+>
+> We are preparing to open-source the next generation of **LiteGen**, an **Agent-Native training framework for AI for Science (AI4S)**.
+>
+> Built on a modular **Scaffold + Plugin** architecture, the new LiteGen enables AI agents to autonomously adapt, optimize, and validate training workloads across diverse hardware platforms.
+>
+> 📅 **The source code and technical report are expected to be released in late January 2027.**
+>
+> The code and documentation currently available in this repository correspond to the **previous version of LiteGen**, which focuses on diffusion model training acceleration.
+>
+> Thank you for your interest and patience!
+>
+> ⭐ Star this repository to stay tuned!
+
+## 📜 About the Current Release
 
 LiteGen is a lightweight and high efficient training acceleration framework specifically designed for diffusion tasks, and has been applied and validated on video generation project [Vchitech-2.0](https://github.com/Vchitect/Vchitect-2.0). This framework integrates multiple training optimization techniques and offers a user-friendly interface, allowing researchers and developers to easily scale from single-GPU setups to multi-node, multi-GPU environments.
 
